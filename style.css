@@ -1,0 +1,215 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, -apple-system, "Hiragino Sans", sans-serif;
+  color: #29234e;
+  background: #fff7e9;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body, h1, h2, p { margin: 0; }
+
+.app {
+  width: min(100%, 1200px);
+  margin: auto;
+  padding: clamp(10px, 2vw, 24px);
+}
+
+.screen {
+  min-height: calc(100vh - 48px);
+  min-height: calc(100svh - clamp(20px, 4vw, 48px));
+  padding: clamp(12px, 2vw, 24px);
+  border: 2px solid #e4d8ff;
+  border-radius: 26px;
+  background: #fff;
+  box-shadow: 0 6px 0 #e9ddff;
+}
+
+.centered {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  text-align: center;
+}
+
+h1 {
+  font-size: clamp(2.4rem, 7vw, 4.5rem);
+  line-height: 1.15;
+}
+
+#results-title {
+  font-size: clamp(1.7rem, 4vw, 3rem);
+}
+
+.eyebrow { color: #6240a8; font-weight: 800; }
+
+.drawing {
+  display: block;
+  width: min(235px, 65vw);
+  height: auto;
+}
+
+.note {
+  color: #55506d;
+  font-size: .95rem;
+  line-height: 1.6;
+}
+
+.centered > .note { max-width: 40rem; }
+
+button {
+  min-height: 54px;
+  padding: 12px 24px;
+  border: 0;
+  border-radius: 999px;
+  background: #6440c3;
+  color: #fff;
+  font: inherit;
+  font-size: 1.1rem;
+  font-weight: 800;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+button:disabled { opacity: .55; cursor: wait; }
+button:focus-visible { outline: 3px solid #29234e; outline-offset: 4px; }
+
+.game {
+  display: grid;
+  grid-template-rows: minmax(min-content, 1fr) minmax(min-content, 3fr);
+  gap: clamp(10px, 1.5vw, 18px);
+}
+
+.stage {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  gap: 4px;
+  min-height: 120px;
+  padding: 10px 16px;
+  border: 2px solid #dfd0ff;
+  border-radius: 22px;
+  background: #f3edff;
+}
+
+.stage-message {
+  align-self: center;
+  text-align: center;
+}
+
+.stage-title {
+  color: #4f3098;
+  font-size: clamp(1.5rem, 5vw, 3.7rem);
+  font-weight: 900;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.countdown .stage-title {
+  font-size: clamp(3.5rem, 11vw, 7rem);
+  line-height: 1;
+}
+
+.stage-hint {
+  margin-top: 5px;
+  color: #494064;
+  font-size: clamp(.85rem, 1.8vw, 1.15rem);
+  line-height: 1.4;
+}
+
+.stage-hint:empty { display: none; }
+
+.prompt-card {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  min-width: 0;
+  padding: clamp(16px, 3vw, 34px);
+  border-radius: 22px;
+  background: #fff1bf;
+}
+
+#prompt-content {
+  grid-row: 1;
+  align-self: center;
+}
+
+#prompt {
+  margin-top: 8px;
+  font-size: clamp(2rem, min(6.4vw, 9svh), 4.8rem);
+  font-weight: 900;
+  line-height: 1.35;
+  line-break: strict;
+  overflow-wrap: anywhere;
+}
+
+.controls {
+  grid-row: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+#status {
+  flex: 1 1 15rem;
+  color: #494064;
+  font-weight: 700;
+}
+
+#next { margin-left: auto; }
+.total { font-size: clamp(1.5rem, 4vw, 2.7rem); font-weight: 900; }
+.blink { animation: pulse .5s ease-in-out 4; }
+@keyframes pulse { 50% { opacity: .55; } }
+
+#score-list {
+  width: min(100%, 760px);
+  margin: 0;
+  padding-left: 1.8em;
+  text-align: left;
+}
+
+#score-list li { padding: 10px 4px; border-bottom: 1px solid #e4d8ff; }
+#score-list strong { display: block; margin: 3px 0; color: #6240a8; }
+#score-list .note { display: block; }
+
+.error {
+  margin-top: 14px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: #fff0f3;
+  color: #92294b;
+  font-weight: 700;
+}
+
+#confetti {
+  position: fixed;
+  z-index: 1;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.piece {
+  position: absolute;
+  top: -20px;
+  width: 10px;
+  height: 16px;
+  animation: fall var(--time) ease-in forwards;
+}
+
+@keyframes fall {
+  to { transform: translate(var(--drift), 110vh) rotate(var(--spin)); }
+}
+
+@media (max-width: 520px) {
+  .controls { align-items: stretch; }
+  #next { width: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .blink { animation: none; }
+  #confetti { display: none; }
+}
