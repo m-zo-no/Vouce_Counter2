@@ -5,15 +5,16 @@ const clamp = (x, min = 0, max = 1) => Math.max(min, Math.min(max, x));
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const config = {
+  questionCount: 5,
   sampleMs: 40,
   quietMs: 3000,
   calibrationQuietMs: 1400,
   feedbackMs: 2000,
   maxAttemptMs: 45000,
+  bodyTrimMs: 520,
   baseScore: 50,
-  expressionMax: 20,
-  brightnessMax: 15,
-  endingMax: 15
+  expressionMax: 30,
+  brightnessMax: 20
 };
 
 const prompts = [
@@ -48,20 +49,20 @@ function shuffle(list) {
   return copy;
 }
 
+function quantile(values, p) {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const index = (sorted.length - 1) * p;
+  const lo = Math.floor(index);
+  const hi = Math.ceil(index);
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (index - lo);
+}
+
 function rating(score) {
   if (score >= 90) return "最高！";
   if (score >= 78) return "とてもいいね！";
   if (score >= 63) return "いいね！";
   return "ふつう";
-}
-
-function quantile(values, p) {
-  if (!values.length) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const i = (sorted.length - 1) * p;
-  const low = Math.floor(i);
-  const high = Math.ceil(i);
-  return sorted[low] + (sorted[high] - sorted[low]) * (i - low);
 }
 
 function timeout(promise, ms, message) {
@@ -74,6 +75,7 @@ function timeout(promise, ms, message) {
 
 function tone(g, frequency, delay = 0, duration = 0.14) {
   if (g.audio?.state !== "running") return;
+
   const osc = g.audio.createOscillator();
   const gain = g.audio.createGain();
   const t = g.audio.currentTime + delay;
@@ -84,7 +86,6 @@ function tone(g, frequency, delay = 0, duration = 0.14) {
   gain.gain.exponentialRampToValueAtTime(0.0001, t + duration);
   osc.connect(gain);
   gain.connect(g.audio.destination);
-
   osc.onended = () => {
     osc.disconnect();
     gain.disconnect();
@@ -93,12 +94,17 @@ function tone(g, frequency, delay = 0, duration = 0.14) {
   osc.stop(t + duration + 0.01);
 }
 
+function playRoundEnd(g) {
+  // 読み上げ開始音と区別しやすい、下がる2音。
+  tone(g, 880, 0, 0.12);
+  tone(g, 587, 0.12, 0.20);
+}
+
 function confetti(count) {
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
 
   const colors = ["#ff7097", "#ffca47", "#39b99b", "#9369e9", "#51aaf6"];
   const fragment = document.createDocumentFragment();
-
   for (let i = 0; i < count; i++) {
     const piece = document.createElement("i");
     piece.className = "piece";
@@ -110,7 +116,6 @@ function confetti(count) {
     fragment.append(piece);
     setTimeout(() => piece.remove(), 2500);
   }
-
   $("confetti").append(fragment);
 }
 
@@ -136,6 +141,7 @@ function dispose() {
   const g = game;
   game = null;
   if (!g) return;
+
   stopMic(g);
   if (g.audio && g.audio.state !== "closed") {
     g.audio.close().catch(() => {});
@@ -148,18 +154,21 @@ function setBusy(busy) {
   $("retry").textContent = busy ? "マイクを準備中…" : "もう一度チャレンジ";
 }
 
-function fail(g, error) {
-  if (game !== g) return;
+function goHome() {
   dispose();
   show("home");
   setBusy(false);
+}
+
+function fail(g, error) {
+  if (game !== g) return;
+  goHome();
 
   const messages = {
     NotAllowedError: "マイクが許可されていません。ブラウザーと端末のマイク設定を確認してください。",
     NotFoundError: "使用できるマイクが見つかりませんでした。",
     NotReadableError: "マイクを開けませんでした。他のアプリで使っていないか確認してください。"
   };
-
   $("error").textContent = messages[error.name] || error.message ||
     "マイクを開始できませんでした。";
   $("error").hidden = false;
@@ -179,7 +188,7 @@ function levelDb(g) {
   return 20 * Math.log10(Math.max(0.00001, Math.sqrt(power)));
 }
 
-// 波形の周期から声の高さを半音単位で推定する。
+// 波形の周期から声の高さを推定する。戻り値は半音単位。
 function pitchNote(g) {
   const { wave, corr } = g;
   const rate = g.audio.sampleRate;
@@ -189,9 +198,7 @@ function pitchNote(g) {
   let best = 0;
 
   for (let lag = lo; lag <= hi; lag++) {
-    let xy = 0;
-    let xx = 0;
-    let yy = 0;
+    let xy = 0, xx = 0, yy = 0;
     for (let i = 0; i < n; i += 4) {
       const x = wave[i];
       const y = wave[i + lag];
@@ -203,9 +210,9 @@ function pitchNote(g) {
     best = Math.max(best, corr[lag]);
   }
 
-  const floor = Math.max(0.74, best * 0.9);
+  const minimum = Math.max(0.74, best * 0.90);
   for (let lag = lo + 1; lag < hi; lag++) {
-    if (corr[lag] >= floor &&
+    if (corr[lag] >= minimum &&
         corr[lag] > corr[lag - 1] &&
         corr[lag] >= corr[lag + 1]) {
       return 12 * Math.log2(rate / lag);
@@ -219,8 +226,7 @@ function cleanPitch(frames) {
     const a = frames[i - 1];
     const b = frames[i + 1];
     if (!a || !b || b.time - a.time > 125) return true;
-
-    // 前後は近いのに、この点だけ大きく飛ぶ場合は測定ミスとみなす。
+    // 前後の値は近いのに、この点だけ大きく飛ぶ場合は除く。
     return !(Math.abs(a.note - b.note) < 3 &&
       Math.abs(frame.note - a.note) > 8 &&
       Math.abs(frame.note - b.note) > 8);
@@ -231,20 +237,15 @@ function newAttempt() {
   return { first: null, last: null, pending: null, pitch: [] };
 }
 
-function startCapture(g, phase, delay = 0) {
+function startCapture(g, phase) {
   clearInterval(g.timer);
   g.phase = phase;
   g.attempt = newAttempt();
-
-  const listenAfter = performance.now() + delay;
-  g.timer = setInterval(() => {
-    if (performance.now() >= listenAfter) measure(g);
-  }, config.sampleMs);
+  g.timer = setInterval(() => measure(g), config.sampleMs);
 }
 
-function enoughVoice(pitch, calibrating = false) {
-  const minimum = calibrating ? 20 : 18;
-  if (pitch.length < minimum) return false;
+function enoughVoice(pitch, calibrating) {
+  if (pitch.length < (calibrating ? 20 : 18)) return false;
   const duration = pitch[pitch.length - 1].time - pitch[0].time;
   return duration >= (calibrating ? 1100 : 950);
 }
@@ -265,21 +266,19 @@ function measure(g) {
 
   if (note !== null) {
     const frame = { time, note };
-
     if (r.first === null) {
-      // 単発の物音を避けるため、最初は連続した2点で読み始めを判定する。
       if (r.pending && time - r.pending.time <= 100) {
         r.first = r.pending.time;
+        r.last = time;
         r.pitch.push(r.pending, frame);
         r.pending = null;
-        r.last = time;
         $("status").textContent = "聞いているよ。最後まで読んでね。";
       } else {
         r.pending = frame;
       }
     } else {
-      r.pitch.push(frame);
       r.last = time;
+      r.pitch.push(frame);
     }
   } else if (r.first === null) {
     r.pending = null;
@@ -295,7 +294,7 @@ function measure(g) {
         g.baseline = quantile(pitch.map((f) => f.note), 0.5);
         countdown(g).catch((error) => fail(g, error));
       } else {
-        finishRound(g, false, pitch);
+        finishRound(g, pitch);
       }
     } else {
       g.attempt = newAttempt();
@@ -310,50 +309,40 @@ function measure(g) {
 }
 
 function analyzeRound(g, pitch) {
-  const last = pitch[pitch.length - 1];
+  if (!enoughVoice(pitch, false)) return { score: null };
 
-  // 語尾の上昇だけで抑揚・明るさまで加点されないよう、本文を分ける。
-  const body = pitch.filter((f) => last.time - f.time > 520);
-  const bodyNotes = body.map((f) => f.note);
+  // 最後に高さを測れた位置から約0.5秒を除く。
+  // 語尾の上げ下げは採点せず、本文の声だけで加点する。
+  const cutoff = pitch[pitch.length - 1].time - config.bodyTrimMs;
+  const body = pitch.filter((f) => f.time < cutoff).map((f) => f.note);
 
-  const spread = bodyNotes.length >= 12
-    ? quantile(bodyNotes, 0.85) - quantile(bodyNotes, 0.15)
-    : null;
-  const expression = spread === null ? 0 : Math.round(
-    config.expressionMax * clamp((spread - 2.5) / 4.5)
+  if (body.length < 10 || !Number.isFinite(g.baseline)) {
+    return { score: null };
+  }
+
+  const spread = quantile(body, 0.85) - quantile(body, 0.15);
+  const lift = quantile(body, 0.5) - g.baseline;
+
+  // 抑揚は約2半音から加点し、約6半音で満点。
+  const expression = Math.round(
+    config.expressionMax * clamp((spread - 2) / 4)
   );
 
-  // 音量ではなく、本人の普段の声との高さの差を使う。
-  const lift = bodyNotes.length >= 12 && Number.isFinite(g.baseline)
-    ? quantile(bodyNotes, 0.5) - g.baseline
-    : null;
-  const brightness = lift === null ? 0 : Math.round(
+  // 普段の声との差が約0.5半音を超えると加点し、約3半音で満点。
+  const brightness = Math.round(
     config.brightnessMax * clamp((lift - 0.5) / 2.5)
   );
 
-  // 最後の約0.5秒で、前側と後ろ側の高さを比較する。
-  const tail = pitch.filter((f) => last.time - f.time <= 520);
-  let rise = null;
-
-  if (tail.length >= 7 && last.time - tail[0].time >= 240) {
-    const n = Math.floor(tail.length / 3);
-    const early = tail.slice(0, n).map((f) => f.note);
-    const late = tail.slice(-n).map((f) => f.note);
-    rise = quantile(late, 0.5) - quantile(early, 0.5);
-  }
-
-  const ending = rise === null ? 0 : Math.round(
-    config.endingMax * clamp((rise - 0.8) / 2.7)
-  );
-
   return {
-    score: config.baseScore + expression + brightness + ending,
-    expression, brightness, ending, spread, lift, rise
+    score: config.baseScore + expression + brightness,
+    expression,
+    brightness
   };
 }
 
 async function countdown(g) {
   if (game !== g || g.phase !== "calibration") return;
+
   clearInterval(g.timer);
   g.phase = "countdown";
   $("prompt-content").hidden = true;
@@ -367,17 +356,18 @@ async function countdown(g) {
     if (game !== g) return;
   }
 
+  // 開始音がマイクに入り込まないよう、鳴り終わってからお題を表示。
   tone(g, 850, 0, 0.12);
-  nextRound(g, true);
+  await wait(220);
+  if (game === g) nextRound(g);
 }
 
-function nextRound(g, firstRound = false, delay = 0) {
+function nextRound(g) {
   if (game !== g) return;
-  clearInterval(g.timer);
   clearTimeout(g.feedbackTimer);
 
   const index = g.scores.length;
-  if (index === g.deck.length) {
+  if (index >= g.deck.length) {
     showResults(g);
     return;
   }
@@ -389,51 +379,39 @@ function nextRound(g, firstRound = false, delay = 0) {
   $("controls").hidden = false;
   $("status").classList.remove("blink");
   $("status").textContent = "読み終わったら、約3秒静かに待ってね。";
-  $("next").textContent = index === g.deck.length - 1
-    ? "採点して結果を見る" : "採点して次へ";
+  $("next").disabled = false;
+  $("next").textContent = "測定を終える";
+  banner(item.scene, "声にメリハリをつけて、明るく元気に伝えてみよう。");
 
-  const hint = "声にメリハリをつけて、明るく、最後の言葉を少し上げよう。";
-  banner(firstRound ? "スタート！" : item.scene, hint);
+  startCapture(g, "listening");
   $("prompt").focus({ preventScroll: true });
-  startCapture(g, "listening", firstRound ? 200 : delay);
-
-  if (firstRound) {
-    const attempt = g.attempt;
-    setTimeout(() => {
-      if (game === g && g.phase === "listening" && g.attempt === attempt) {
-        banner(item.scene, hint);
-      }
-    }, 1100);
-  }
 }
 
-function finishRound(g, manual, measuredPitch) {
+function finishRound(g, measuredPitch) {
   if (game !== g || g.phase !== "listening") return;
+
+  // 自動終了とボタン操作が重なっても、音と採点は1回だけ。
   g.phase = "feedback";
   clearInterval(g.timer);
+  playRoundEnd(g);
 
-  const pitch = measuredPitch ?? cleanPitch(g.attempt.pitch);
   const item = g.deck[g.scores.length];
-  const result = enoughVoice(pitch) ? analyzeRound(g, pitch) : { score: null };
+  const pitch = measuredPitch ?? cleanPitch(g.attempt.pitch);
+  const result = analyzeRound(g, pitch);
   g.scores.push({ item, ...result });
-
-  if (manual) {
-    nextRound(g);
-    return;
-  }
+  g.attempt = null;
 
   const last = g.scores.length === g.deck.length;
-  $("status").textContent = `参考スコア：${result.score}点 ・ ${rating(result.score)}`;
+  $("status").textContent = result.score === null
+    ? "未採点：採点に必要な声が十分に取れませんでした。"
+    : `${result.score}点｜抑揚 +${result.expression}点・明るさ +${result.brightness}点`;
   $("status").classList.add("blink");
-  $("next").textContent = last ? "結果を見る" : "次のお題へ";
-  banner("読み終わったね！",
-    last ? "まもなく結果を表示します。" : "次のお題に進みます。");
+  $("next").disabled = true;
+  $("next").textContent = last ? "結果を表示します" : "次のお題に進みます";
+  banner("測定終了！",
+    last ? "まもなく結果を表示します。" : "まもなく次のお題に進みます。");
 
-  tone(g, 660);
-  tone(g, 880, 0.12);
-  g.feedbackSoundUntil = performance.now() + 350;
-  if (result.score >= 78) confetti(28);
-
+  if (result.score !== null && result.score >= 78) confetti(28);
   g.feedbackTimer = setTimeout(() => {
     if (game === g && g.phase === "feedback") nextRound(g);
   }, config.feedbackMs);
@@ -449,7 +427,6 @@ function appendNote(li, text) {
 function showResults(g) {
   stopMic(g);
   g.phase = "results";
-  g.attempt = null;
 
   const scored = g.scores.filter((r) => r.score !== null);
   const average = scored.length
@@ -467,25 +444,12 @@ function showResults(g) {
     li.append(r.item.text, mark);
 
     if (r.score === null) {
-      appendNote(li, "採点に必要な声が取れませんでした。全体平均には含めません。");
-      return li;
+      appendNote(li, "本文の声の高さを十分に測れませんでした。平均には含めません。");
+    } else {
+      appendNote(li, `基準：${config.baseScore}点`);
+      appendNote(li, `抑揚：+${r.expression}／${config.expressionMax}点`);
+      appendNote(li, `明るさ：+${r.brightness}／${config.brightnessMax}点`);
     }
-
-    appendNote(li, `基準：${config.baseScore}点`);
-    appendNote(li, r.spread === null ? "抑揚：測定不足。"
-      : `抑揚：+${r.expression}／${config.expressionMax}点。` +
-        (r.expression === 0 ? "声の高さの変化は小さめでした。" : "声の高さに変化がありました。"));
-
-    appendNote(li, r.lift === null ? "明るさ：測定不足。"
-      : `明るさ：+${r.brightness}／${config.brightnessMax}点。` +
-        (r.brightness === 0 ? "普段の声に近いか、低めでした。" : "普段より少し高めの声が取れました。"));
-
-    appendNote(li, r.rise === null ? "語尾：測定不足。"
-      : `語尾：+${r.ending}／${config.endingMax}点。` +
-        (r.ending > 0 ? "上がる動きがありました。"
-          : r.rise < -0.8 ? "下がる動きがありました。"
-          : "はっきりした上がりは取れませんでした。"));
-
     return li;
   }));
 
@@ -501,7 +465,11 @@ async function startGame() {
   if (game && game.phase !== "results") return;
   dispose();
 
-  const g = { phase: "setup", deck: shuffle(prompts), scores: [] };
+  const g = {
+    phase: "setup",
+    deck: shuffle(prompts).slice(0, config.questionCount),
+    scores: []
+  };
   game = g;
   $("error").hidden = true;
   $("confetti").replaceChildren();
@@ -513,12 +481,11 @@ async function startGame() {
     }
     const Audio = window.AudioContext || window.webkitAudioContext;
     if (!Audio) {
-      throw new Error("このブラウザーではマイクの音を分析できません。");
+      throw new Error("このブラウザーでは音声を分析できません。");
     }
 
+    // iPad向け：スタート操作の中で、音声の起動とマイク許可を要求。
     g.audio = new Audio();
-
-    // iPad向け：スタート操作の中で、音声の起動とマイク許可を要求する。
     const audioReady = g.audio.resume().then(() => true, () => false);
     const micReady = navigator.mediaDevices.getUserMedia({
       audio: {
@@ -587,10 +554,11 @@ async function startGame() {
     $("prompt-content").hidden = false;
     $("controls").hidden = false;
     $("status").textContent = "読み終わったら、少し静かに待ってね。";
+    $("next").disabled = false;
     $("next").textContent = "ホームに戻る";
     banner("いつもの声で読んでね", "わざと高くしたり低くしたりしなくて大丈夫。");
-    $("prompt").focus({ preventScroll: true });
     startCapture(g, "calibration");
+    $("prompt").focus({ preventScroll: true });
   } catch (error) {
     fail(g, error);
   } finally {
@@ -598,29 +566,28 @@ async function startGame() {
   }
 }
 
+// 元のHTMLにある「語尾」への案内も、採点ルールに合わせる。
+const homeDescription = document.querySelector("#home .drawing + p");
+if (homeDescription) {
+  homeDescription.textContent = "声にメリハリをつけて、明るく元気に伝えよう！";
+}
+const resultsDescription = document.querySelector("#results > .note");
+if (resultsDescription) {
+  resultsDescription.textContent =
+    "点数は、本文の抑揚と普段の声からの高さの変化を使った練習用の目安です。語尾の上げ下げは採点しません。";
+}
+
 $("start").addEventListener("click", startGame);
 $("retry").addEventListener("click", startGame);
-
 $("next").addEventListener("click", () => {
   const g = game;
   if (!g) return;
-
   if (g.phase === "calibration") {
-    dispose();
-    show("home");
-    setBusy(false);
+    goHome();
     $("start").focus();
   } else if (g.phase === "listening") {
-    finishRound(g, true);
-  } else if (g.phase === "feedback") {
-    // すぐ進んだ場合も、効果音の残りを発話として拾わない。
-    const delay = Math.max(0, g.feedbackSoundUntil - performance.now());
-    nextRound(g, false, delay);
+    finishRound(g);
   }
 });
 
-window.addEventListener("pagehide", () => {
-  dispose();
-  show("home");
-  setBusy(false);
-});
+window.addEventListener("pagehide", goHome);
